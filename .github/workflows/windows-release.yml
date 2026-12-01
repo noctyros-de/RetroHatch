@@ -68,8 +68,8 @@ jobs:
         working-directory: app
         run: |
           & ./tools/build_release.ps1 -ConfigureOnly
-          cargo fetch --locked --target wasm32-unknown-unknown
-          if ($LASTEXITCODE -ne 0) { throw 'Browser dependency fetch failed' }
+          cargo fetch --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Locked dependency fetch failed' }
           cargo fmt --check
           if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed' }
           cargo check --locked
