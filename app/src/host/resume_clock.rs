@@ -69,6 +69,7 @@ pub fn verified_tg18(code_hash: u64) -> bool {
 pub enum ResumeClock {
     Disabled,
     Unsupported,
+    Busy,
     Legacy,
     Invalid,
     Future,
@@ -99,8 +100,9 @@ impl ResumeClock {
                 ms / 60_000 % 60,
                 ms / 1000 % 60
             ),
+            Self::Busy => "; clock sync skipped: firmware calendar update in progress".into(),
             Self::Legacy => "; legacy save has no clock timestamp".into(),
-            Self::Invalid => "; clock sync skipped: invalid timestamp".into(),
+            Self::Invalid => "; clock sync skipped: invalid timestamp or clock state".into(),
             Self::Future => "; clock sync skipped: future save timestamp".into(),
             Self::Excessive => "; clock sync skipped: interval exceeds one year".into(),
             _ => String::new(),

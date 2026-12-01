@@ -101,6 +101,15 @@ and IRQ state remain unchanged immediately after correction. The existing
 one-shot firmware reader refreshes displayed calendar fields at the safe normal
 main-context idle boundary; sleeping firmware reads the clock on ordinary wake.
 No fake button, reset, forced CPU backlog or fabricated proprietary code is used.
+
+A regression test found that a snapshot taken after an ARM day load but before
+its STREQ could overwrite a correction with the old register value. Such snapshots
+are now rejected atomically for clock correction: execution inside the validated
+getter, or IRQ/FIQ context that can hide an interrupted getter, produces an
+explicit skipped-sync status. Native state and the original instruction remain
+unchanged. This is a conservative safety limitation; no guessed CPU-register
+repair or extra execution is introduced. Normal play/save establishes a fresh
+anchor, but the skipped offline interval is not silently retried.
 The pending refresh already survives native snapshots. An expired hardware alarm
 may cause ordinary wake; no offline sequence of alarms is replayed.
 

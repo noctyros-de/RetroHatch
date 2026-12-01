@@ -589,8 +589,13 @@ impl Emulator {
                 Ok(saved) => {
                     let elapsed = ResumeClock::elapsed(saved, now_ms);
                     if let ResumeClock::Adjusted(ms) = elapsed {
-                        if restored.advance_clock_only(ms).is_err() {
-                            return Ok((restored, ResumeClock::Invalid));
+                        if let Err(error) = restored.advance_clock_only(ms) {
+                            let status = if error == super::clock_adapters::BUSY_CLOCK {
+                                ResumeClock::Busy
+                            } else {
+                                ResumeClock::Invalid
+                            };
+                            return Ok((restored, status));
                         }
                     }
                     elapsed

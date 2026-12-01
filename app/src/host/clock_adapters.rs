@@ -59,7 +59,12 @@ fn literal(image: &[u8], at: usize, op: u32) -> Option<u32> {
 /// Recognize the actual ARM RTC getter, not a ROM hash or a guessed RAM address.
 /// It reads C0040000 time, tracks the previous hour and increments the software
 /// day count only on 23 -> 0. Verify every access and all three driver literals.
+pub(crate) const BUSY_CLOCK: &str =
+    "Clock correction skipped: firmware calendar update is in progress";
 pub fn software_day_clock(image: &[u8]) -> Option<u32> {
+    day_clock(image).map(|(driver, _, _)| driver)
+}
+fn day_clock(image: &[u8]) -> Option<(u32, u32, u32)> {
     let off = tg18::sigs::Pattern::parse(tg18::sigs::CLOCK_REFRESH_SIG).find(
         image,
         0,
@@ -110,7 +115,11 @@ pub fn software_day_clock(image: &[u8]) -> Option<u32> {
             return None;
         }
     }
-    Some(driver)
+    Some((
+        driver,
+        reader,
+        reader + if tail == 0xe12fff1e { 80 } else { 84 },
+    ))
 }
 pub(crate) struct Tg18Clock<'a> {
     pub machine: &'a mut tg18::Machine,
@@ -138,7 +147,19 @@ impl ClockAdapter for Tg18Clock<'_> {
             return Ok(());
         }
         // Both words belong to the decoded RTC driver's clock state, not pet state.
-        let correction = if let Some(driver) = software_day_clock(&self.machine.image) {
+        let correction = if let Some((driver, start, end)) = day_clock(&self.machine.image) {
+            // A saved ARM store can still contain the old day in a register.
+            // IRQ/FIQ can hide that interrupted instruction in a firmware stack.
+            // Refuse the correction atomically rather than repairing CPU registers
+            // or running firmware ahead to manufacture a safe resume point.
+            if (start..end).contains(&self.machine.cpu.pc())
+                || matches!(
+                    self.machine.cpu.mode(),
+                    tg18::cpu::MODE_IRQ | tg18::cpu::MODE_FIQ
+                )
+            {
+                return Err(BUSY_CLOCK.into());
+            }
             let now = self.machine.sys.rtc_irq.tod(self.machine.sys.game_time) as u64;
             let previous = self.machine.sys.peek32(driver + 40);
             let days = self.machine.sys.peek32(driver + 44);
@@ -233,6 +254,53 @@ mod tests {
             }
         }
         assert_eq!(software_day_clock(&[]), None);
+    }
+    #[test]
+    fn an_interrupted_day_store_must_not_overwrite_offline_calendar_correction() {
+        let image = Arc::new(image(true));
+        let mut m = tg18::Machine::new(image.clone(), &image, 123456.0);
+        let driver = software_day_clock(&image).unwrap();
+        m.sys.rtc_irq.tod_base = 0;
+        m.sys.poke(driver + 40, &23u32.to_le_bytes());
+        m.sys.poke(driver + 44, &7u32.to_le_bytes());
+        // A genuine ARM STREQ after the getter loaded and incremented the old day.
+        m.cpu.r[15] = tg18::FLASH_BASE + 0x338;
+        m.cpu.r[1] = driver;
+        m.cpu.r[2] = 8;
+        m.cpu.cpsr |= tg18::cpu::FLAG_Z;
+        let cpu = m.cpu.state();
+        let sram = m.sys.sram.clone();
+        let ticks = m.sys.rtc.ticks(m.sys.game_time);
+        assert_eq!(
+            Tg18Clock { machine: &mut m }
+                .advance_clock(90000000)
+                .unwrap_err(),
+            BUSY_CLOCK
+        );
+        assert_eq!(m.cpu.state(), cpu);
+        assert_eq!(m.sys.sram, sram);
+        assert_eq!(m.sys.rtc.ticks(m.sys.game_time), ticks);
+        m.cpu.step(&mut m.sys);
+        assert_eq!(
+            m.sys.peek32(driver + 44),
+            8,
+            "Original in-flight store completes unchanged"
+        );
+        for mode in [tg18::cpu::MODE_IRQ, tg18::cpu::MODE_FIQ] {
+            m.cpu.set_mode(mode);
+            m.cpu.r[15] = tg18::FLASH_BASE + 0x1000;
+            let before = m.cpu.state();
+            let sram = m.sys.sram.clone();
+            assert_eq!(
+                Tg18Clock { machine: &mut m }
+                    .advance_clock(90000000)
+                    .unwrap_err(),
+                BUSY_CLOCK
+            );
+            assert_eq!(m.cpu.state(), before);
+            assert_eq!(m.sys.sram, sram);
+            assert_eq!(m.sys.rtc.ticks(m.sys.game_time), ticks);
+        }
     }
     #[test]
     fn day_carry_pending_midnight_fractional_time_and_failure_are_atomic() {
