@@ -1,7 +1,7 @@
 {
   "target": "x86_64-pc-windows-msvc",
   "scope": "Locked default Windows normal/build dependencies; not other targets or toolchains",
-  "cargo_lock_sha256": "cb97bd3aca1160af6aa833b5510eb3f1047f91e3ec769f3ebb72ae09e79faa8e",
+  "cargo_lock_sha256": "a23ef587eb906315da560bf2305a1726a67607d56ee6f8fdacdcf117e4073809",
   "packages": [
     {
       "name": "accesskit",

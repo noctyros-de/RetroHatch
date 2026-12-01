@@ -257,6 +257,8 @@ fn run(
     let mut pacer = Pacer::new(Instant::now(), 0);
     let mut telemetry = Telemetry::new(0);
     let mut last_publish = Instant::now();
+    let clock_epoch = Instant::now();
+    let mut suspension = super::resume_clock::SuspensionClock::default();
     let mut detailed = std::env::var("RETROHATCH_PROFILE_CORE").is_ok_and(|v| v == "1");
     state.detailed_profiling = detailed;
     let mut log = match CsvLog::from_environment() {
@@ -302,6 +304,37 @@ fn run(
         }
         if let Some(d) = &mut device {
             d.set_keep_screen_awake(keep_screen_awake);
+        }
+        if let Some(d) = &mut device {
+            let now = Instant::now();
+            if let Some(result) = suspension.observe(
+                super::resume_clock::unix_millis(),
+                clock_epoch.elapsed().as_millis() as u64,
+                d.time(),
+                (state.loads, state.restores),
+                running && !state.loading,
+            ) {
+                // Never run the missed CPU backlog, including on unsupported devices.
+                pacer = Pacer::new(now, d.time());
+                telemetry = Telemetry::new(d.time());
+                telemetry.resume(now);
+                if let Some(audio) = &mut audio {
+                    audio.clear();
+                }
+                if saves.as_ref().is_some_and(|s| s.sync_clock_on_resume)
+                    && d.supports_clock_resume()
+                {
+                    if let super::resume_clock::ResumeClock::Adjusted(ms) = result {
+                        if let Err(e) = d.advance_clock_only(ms) {
+                            state.save_error = Some(e);
+                        } else {
+                            state.save_message = Some(result.message());
+                        }
+                    } else {
+                        state.save_message = Some(result.message());
+                    }
+                }
+            }
         }
         // A Windows timeout may wake after ~15.6 ms. Never sleep again while behind.
         let wait = if running {
@@ -1065,10 +1098,13 @@ mod save_tests {
         assert!(!loaded.running);
         c.send(Command::Export(root.join("roundtrip.rhstate")));
         wait(&c, |s| s.save_count >= 5);
-        assert_eq!(
-            saved,
-            std::fs::read(root.join("roundtrip.rhstate")).unwrap()
-        );
+        let roundtrip = std::fs::read(root.join("roundtrip.rhstate")).unwrap();
+        let first = super::super::resume_clock::decode_file(&saved).unwrap();
+        let second = super::super::resume_clock::decode_file(&roundtrip).unwrap();
+        assert!(first.timestamp.is_some_and(|t| t > 0));
+        assert!(second.timestamp.unwrap() >= first.timestamp.unwrap());
+        // New capture timestamps differ; every byte of the emulated state must match.
+        assert_eq!(first.native, second.native);
         c.send(Command::Import(exported));
         wait(&c, |s| s.restores >= 2);
         let rom_before = std::fs::read(&path).unwrap();
@@ -1146,7 +1182,10 @@ mod save_tests {
         c.send(Command::PrepareExit);
         wait(&c, |s| s.exit_ready);
         drop(c);
-        assert_eq!(std::fs::read(auto).unwrap(), saved);
+        let persisted = std::fs::read(auto).unwrap();
+        let record = super::super::resume_clock::decode_file(&persisted).unwrap();
+        assert!(record.timestamp.is_some_and(|t| t > 0));
+        assert_eq!(record.native, saved);
         assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
         std::fs::remove_dir_all(root).unwrap();
     }

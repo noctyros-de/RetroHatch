@@ -116,16 +116,22 @@ or verify every On/Meets variant. See [TG18 integration](developer/TG18.md).
 
 ### Clock synchronization on resume
 
-**Settings > Sync Clock on Resume** is enabled by default for verified
-**Tamagotchi On Magic EN v058** firmware. New autosaves preserve a UTC timestamp;
-reopening adds elapsed real time to your existing toy clock, without running
-missed gameplay. Manual slots/imports stay exact, and older saves without a
-clock timestamp stay frozen until a new save establishes one. Firmware may
-naturally react to the updated calendar during normal play.
+**Settings > Sync Clock on Resume** uses one shared elapsed-UTC policy and
+save timestamp across emulator backends. It is enabled by default for verified
+**On Magic EN v058** and the six supported Japanese **Meets** editions. Reopening
+advances the toy's existing time and calendar without running missed CPU cycles
+or simulating offline care. Long native worker suspensions discard the CPU
+backlog; compatible devices receive the same clock-only correction.
 
-Other On firmware, Meets, P's and other devices are not enabled for this feature.
-Invalid/future timestamps and intervals over one year are skipped. See
-[clock compatibility and validation](developer/CLOCK_RESUME.md).
+Manual slots/imports stay exact. Legacy saves remain loadable; saves without a
+reliable timestamp stay frozen until a new save establishes one. Timezone/DST
+changes do not overwrite your manually configured clock. Invalid/future timestamps
+and intervals over 366 days are skipped. Firmware may naturally react to its
+updated calendar during normal play.
+
+P's and other S1C33 devices, E0C6200, Connection V3 and Tama-Go have no verified
+clock-only setter and retain frozen-clock resume. Other On firmware is unverified.
+See [clock compatibility and validation](developer/CLOCK_RESUME.md).
 
 ### Experimental Tama-Go
 

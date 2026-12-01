@@ -102,12 +102,21 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     result.map_err(|e: String| format!("Cannot write {}: {e}", path.display()))
 }
+fn save_prefix(data: &[u8]) -> bool {
+    data.starts_with(MAGIC) || data.starts_with(b"RHCLK001")
+}
+fn valid_save(data: &[u8]) -> bool {
+    let Ok(record) = super::resume_clock::decode_file(data) else {
+        return false;
+    };
+    let d = record.native;
+    d.len() >= 81
+        && data.len() <= MAX_FILE
+        && d.starts_with(MAGIC)
+        && sha256(&d[..d.len() - 32]).as_slice() == &d[d.len() - 32..]
+}
 fn state_write(path: &Path, data: &[u8]) -> Result<(), String> {
-    if data.len() < 81
-        || data.len() > MAX_FILE
-        || !data.starts_with(MAGIC)
-        || sha256(&data[..data.len() - 32]).as_slice() != &data[data.len() - 32..]
-    {
+    if !valid_save(data) {
         return Err("Refusing to write an invalid save envelope".into());
     }
 
@@ -120,16 +129,16 @@ fn state_write(path: &Path, data: &[u8]) -> Result<(), String> {
         );
     }
     if let Some(old) = read_bounded(path, MAX_FILE)? {
-        if !old.starts_with(MAGIC) {
+        if !save_prefix(&old) {
             return Err(format!(
                 "Refusing to overwrite a non-save file: {}",
                 path.display()
             ));
         }
-        if old.len() >= 81 && sha256(&old[..old.len() - 32]).as_slice() == &old[old.len() - 32..] {
+        if valid_save(&old) {
             let backup = path.with_extension("rhstate.bak");
             if let Some(previous) = read_bounded(&backup, MAX_FILE)?
-                && !previous.starts_with(MAGIC)
+                && !save_prefix(&previous)
             {
                 return Err("Refusing to overwrite a non-save backup file".into());
             }
@@ -227,5 +236,57 @@ impl Default for Writer {
 impl Drop for Writer {
     fn drop(&mut self) {
         self.finish();
+    }
+}
+
+#[cfg(test)]
+mod clock_container_tests {
+    use super::*;
+    #[test]
+    fn both_container_layers_are_checked_before_replacement_and_backup() {
+        let root = std::env::temp_dir().join(format!(
+            "retrohatch-clock-storage-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("autosave.rhstate");
+        let device = super::super::emulator::Emulator::from_bytes(
+            &vec![0; crate::core::profile::DeviceProfile::P1.rom_bytes()],
+            crate::core::profile::DeviceProfile::P1,
+        )
+        .unwrap();
+        let native = device.save_state().unwrap();
+        state_write(&path, &native).unwrap();
+        let new = super::super::resume_clock::encode_file(native.clone(), 12345).unwrap();
+        state_write(&path, &new).unwrap();
+        assert_eq!(
+            std::fs::read(path.with_extension("rhstate.bak")).unwrap(),
+            native
+        );
+        for outer in [false, true] {
+            let mut bad = if outer {
+                new.clone()
+            } else {
+                let mut invalid = native.clone();
+                invalid[50] ^= 1;
+                super::super::resume_clock::encode_file(invalid, 12345).unwrap()
+            };
+            if outer {
+                bad[15] ^= 1;
+            }
+            assert!(state_write(&path, &bad).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), new);
+        }
+        state_write(&path, &native).unwrap();
+        assert_eq!(
+            std::fs::read(path.with_extension("rhstate.bak")).unwrap(),
+            new
+        );
+        let rom = root.join("original.bin");
+        std::fs::write(&rom, b"private fixture").unwrap();
+        assert!(state_write(&rom, &native).is_err());
+        assert_eq!(std::fs::read(&rom).unwrap(), b"private fixture");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

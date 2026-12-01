@@ -201,7 +201,24 @@ fn main() -> Result<(), Error> {
     assert_eq!(corrected.irqs, before.irqs);
     assert_eq!(corrected.sys.game_time, before.sys.game_time);
     assert_eq!(corrected.sys.ram, before.sys.ram);
-    assert_eq!(corrected.sys.sram, before.sys.sram);
+    let mut expected_sram = before.sys.sram.clone();
+    if let Some(driver) = retrohatch::host::clock_adapters::software_day_clock(&image) {
+        let at = (driver - tg18::SRAM_BASE) as usize;
+        let old = u32::from_le_bytes(before.sys.sram[at + 44..at + 48].try_into().unwrap());
+        let pending = u32::from(
+            u32::from_le_bytes(before.sys.sram[at + 40..at + 44].try_into().unwrap()) == 23
+                && initial_tod / 3600 == 0,
+        );
+        let days = old + pending + ((initial_tod as u64 * 1000 + elapsed) / 86_400_000) as u32;
+        expected_sram[at + 44..at + 48].copy_from_slice(&days.to_le_bytes());
+        expected_sram[at + 40..at + 44].copy_from_slice(
+            &((corrected.sys.rtc_irq.tod(corrected.sys.game_time) / 3600) as u32).to_le_bytes(),
+        );
+    }
+    assert_eq!(
+        corrected.sys.sram, expected_sram,
+        "Only the verified driver's two clock words may change"
+    );
     fs::write(
         out.join("resumed.rhstate"),
         device.as_ref().unwrap().save_state()?,
@@ -292,7 +309,7 @@ fn main() -> Result<(), Error> {
     assert_eq!(rom_hash, sha256(&fs::read(&args[0])?));
     assert_eq!(checkpoint_hash, sha256(&fs::read(&args[1])?));
     let report = format!(
-        "{} UTC_delta_ms={elapsed} RTC_delta_ticks={} TOD_before={initial_tod} TOD_after={} immediate_CPU_RAM_time_IRQ_unchanged=true repeated_resume=true exit_restart=true slots=3 import_export=exact disabled=frozen legacy=frozen original_files_unchanged=true\n",
+        "{} UTC_delta_ms={elapsed} RTC_delta_ticks={} TOD_before={initial_tod} TOD_after={} immediate_CPU_gameplay_RAM_time_IRQ_unchanged=true repeated_resume=true exit_restart=true slots=3 import_export=exact disabled=frozen legacy=frozen original_files_unchanged=true\n",
         known.display_name(),
         expected - initial_ticks,
         corrected.sys.rtc_irq.tod(corrected.sys.game_time)

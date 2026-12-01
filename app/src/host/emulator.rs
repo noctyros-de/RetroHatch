@@ -464,10 +464,20 @@ impl Emulator {
     }
     /// Capture coherently on the emulation owner; compress/encode on the ordered I/O worker.
     pub fn capture_save(&self) -> Result<SaveCapture, String> {
-        self.capture_save_at(None)
+        self.capture_native_save()
     }
-    /// Persistent host captures add an optional UTC anchor without changing native schemas.
+    /// Shared host timestamp envelope; native backend serialization is unchanged.
     pub fn capture_save_at(&self, timestamp_ms: Option<u64>) -> Result<SaveCapture, String> {
+        let capture = self.capture_native_save()?;
+        Ok(Box::new(move || {
+            let native = capture()?;
+            match timestamp_ms {
+                Some(t) => super::resume_clock::encode_file(native, t),
+                None => Ok(native),
+            }
+        }))
+    }
+    fn capture_native_save(&self) -> Result<SaveCapture, String> {
         if let Backend::ConnectionV3(d) = &self.backend {
             let machine = d.machine.clone();
             return Ok(Box::new(move || machine.save_state()));
@@ -488,10 +498,7 @@ impl Emulator {
             }
             unreachable!()
         };
-        let mut snapshot = ArmSnapshot::capture_delta(&on.machine);
-        if let Some(timestamp) = timestamp_ms.filter(|v| *v != 0) {
-            snapshot.set_resume_timestamp_ms(timestamp);
-        }
+        let snapshot = ArmSnapshot::capture_delta(&on.machine);
         let audio_samples = on.audio_samples;
         let tone = [on.synth.phase(), on.synth.freq, on.synth.duty];
         let hash = self.hash;
@@ -521,7 +528,35 @@ impl Emulator {
         }))
     }
     pub fn supports_clock_resume(&self) -> bool {
-        matches!(&self.backend, Backend::On(on) if on.clock_resume_supported)
+        matches!(
+            self.clock_capability(),
+            super::clock_adapters::Capability::Available
+        )
+    }
+    pub fn clock_capability(&self) -> super::clock_adapters::Capability {
+        use super::clock_adapters::{Capability, ClockAdapter};
+        match &self.backend {
+            Backend::On(on) if on.clock_resume_supported => Capability::Available,
+            Backend::On(_) => Capability::Unavailable("No verified firmware clock driver"),
+            Backend::Classic(d) => d.clock_capability(),
+            Backend::Ps(d) => d.clock_capability(),
+            Backend::ConnectionV3(d) => d.machine.clock_capability(),
+            Backend::TamaGo(d) => d.clock_capability(),
+        }
+    }
+    pub fn advance_clock_only(&mut self, ms: u64) -> Result<(), String> {
+        use super::clock_adapters::ClockAdapter;
+        match &mut self.backend {
+            Backend::On(on) if on.clock_resume_supported => super::clock_adapters::Tg18Clock {
+                machine: &mut on.machine,
+            }
+            .advance_clock(ms),
+            Backend::On(_) => Err("No verified firmware clock driver".into()),
+            Backend::Classic(d) => d.advance_clock(ms),
+            Backend::Ps(d) => d.advance_clock(ms),
+            Backend::ConnectionV3(d) => d.machine.advance_clock(ms),
+            Backend::TamaGo(d) => d.advance_clock(ms),
+        }
     }
     /// Only automatic reopen uses this path; manual state restores remain exact.
     pub fn restored_for_resume(
@@ -530,28 +565,32 @@ impl Emulator {
         enabled: bool,
         now_ms: u64,
     ) -> Result<(Self, super::resume_clock::ResumeClock), String> {
-        use super::resume_clock::{ResumeClock, advance_tg18};
+        use super::resume_clock::ResumeClock;
         let mut restored = self.restored(data)?;
         let result = if !enabled {
             ResumeClock::Disabled
         } else if !self.supports_clock_resume() {
             ResumeClock::Unsupported
         } else {
-            let snapshot =
-                ArmSnapshot::from_bytes(&data[81..data.len() - 32]).map_err(|e| e.to_string())?;
-            match snapshot.resume_timestamp_ms() {
+            let record = super::resume_clock::decode_file(data)?;
+            // v0.11 TG18 saves retain their explicit timestamp; never use file mtime.
+            let timestamp = if record.timestamp.is_some() {
+                Ok(record.timestamp)
+            } else if matches!(&self.backend, Backend::On(_)) {
+                ArmSnapshot::from_bytes(&record.native[81..record.native.len() - 32])
+                    .map_err(|e| e.to_string())?
+                    .resume_timestamp_ms()
+                    .map_err(|e| e.to_string())
+            } else {
+                Ok(None)
+            };
+            match timestamp {
                 Err(_) => ResumeClock::Invalid,
                 Ok(saved) => {
                     let elapsed = ResumeClock::elapsed(saved, now_ms);
                     if let ResumeClock::Adjusted(ms) = elapsed {
-                        let Backend::On(on) = &mut restored.backend else {
-                            unreachable!()
-                        };
-                        if advance_tg18(&mut on.machine, ms).is_err() {
+                        if restored.advance_clock_only(ms).is_err() {
                             return Ok((restored, ResumeClock::Invalid));
-                        }
-                        if ms > 0 {
-                            on.machine.request_clock_refresh();
                         }
                     }
                     elapsed
@@ -561,6 +600,10 @@ impl Emulator {
         Ok((restored, result))
     }
     pub fn restored(&self, data: &[u8]) -> Result<Self, String> {
+        let record = super::resume_clock::decode_file(data)?;
+        self.restored_native(record.native)
+    }
+    fn restored_native(&self, data: &[u8]) -> Result<Self, String> {
         if let Backend::TamaGo(d) = &self.backend {
             return Ok(Self {
                 profile: self.profile,
@@ -650,6 +693,7 @@ impl Emulator {
             unreachable!()
         };
         let mut on = OnDevice::new(old.machine.image.clone());
+        on.clock_resume_supported = old.clock_resume_supported;
         // Upstream decodes into this fresh machine; any error leaves the running device untouched.
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             snapshot.restore(&mut on.machine)
@@ -690,8 +734,7 @@ struct OnDevice {
 impl OnDevice {
     fn new(image: Arc<Vec<u8>>) -> Self {
         let mut machine = Machine::new(image.clone(), &image, tg18::rtc_seconds_now());
-        let clock_resume_supported = super::resume_clock::verified_tg18(tg18::code_hash(&image))
-            && machine.can_refresh_clock();
+        let clock_resume_supported = super::clock_adapters::supports_tg18(&machine);
         machine.stop_on_bluetooth = true;
         Self {
             machine,

@@ -13,10 +13,55 @@ pub fn unix_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// Only firmware families exercised with genuine private images are enabled.
+/// Preserve native backend schemas inside one integrity-checked host-time container.
+const FILE_MAGIC: &[u8; 8] = b"RHCLK001";
+const MAX_FILE: usize = 64 * 1024 * 1024;
+pub struct SaveRecord<'a> {
+    pub native: &'a [u8],
+    pub timestamp: Option<u64>,
+}
+pub fn encode_file(native: Vec<u8>, timestamp: u64) -> Result<Vec<u8>, String> {
+    if native.len() > MAX_FILE - 56 {
+        return Err("Save exceeds host container limit".into());
+    }
+    let mut out = Vec::with_capacity(native.len() + 56);
+    out.extend(FILE_MAGIC);
+    out.extend(1u32.to_le_bytes());
+    out.extend(timestamp.to_le_bytes());
+    out.extend((native.len() as u32).to_le_bytes());
+    out.extend(native);
+    out.extend(crate::core::state::sha256(&out));
+    Ok(out)
+}
+pub fn decode_file(data: &[u8]) -> Result<SaveRecord<'_>, String> {
+    if !data.starts_with(FILE_MAGIC) {
+        return Ok(SaveRecord {
+            native: data,
+            timestamp: None,
+        });
+    }
+    if !(56..=MAX_FILE).contains(&data.len()) {
+        return Err("Invalid host save size".into());
+    }
+    let end = data.len() - 32;
+    if crate::core::state::sha256(&data[..end]).as_slice() != &data[end..] {
+        return Err("Host save integrity check failed".into());
+    }
+    if u32::from_le_bytes(data[8..12].try_into().unwrap()) != 1 {
+        return Err("Unsupported host save version".into());
+    }
+    if u32::from_le_bytes(data[20..24].try_into().unwrap()) as usize != end - 24 {
+        return Err("Invalid host save payload length".into());
+    }
+    Ok(SaveRecord {
+        native: &data[24..end],
+        timestamp: Some(u64::from_le_bytes(data[12..20].try_into().unwrap())),
+    })
+}
+
+/// Legacy On Magic fallback when the external-RTC reader has no software day ABI.
 pub fn verified_tg18(code_hash: u64) -> bool {
-    // Meets advances its time of day in current tests, but its date is not yet
-    // correct after a skipped day. Keep it and untested On editions disabled.
+    // Additional TG18 firmware must pass the strict decoded clock-driver ABI.
     code_hash == 0x8313_24F3_B2FA_6768 // On Magic EN v058
 }
 
@@ -132,7 +177,7 @@ mod tests {
         chunks
     }
     #[test]
-    fn only_the_firmware_with_verified_clock_and_calendar_is_enabled() {
+    fn legacy_external_rtc_fallback_is_restricted_to_verified_on_magic() {
         assert!(verified_tg18(0x8313_24F3_B2FA_6768));
         for rom in tg18::roms::KNOWN {
             assert_eq!(
@@ -206,5 +251,89 @@ mod tests {
         assert!(advance_tg18(&mut machine, 1000).is_err());
         assert_eq!(machine.sys.rtc.base_ticks, (1i64 << 48) - 1);
         assert_eq!(machine.sys.rtc_irq.tod_base, old);
+    }
+}
+
+/// Backend-independent suspension ledger. Epoch changes/manual pause reset it.
+/// A browser host can use the same elapsed policy with its explicit lifecycle;
+/// the current native worker detects long monotonic execution gaps.
+#[derive(Default)]
+pub struct SuspensionClock {
+    last: Option<(u64, u64, u64, (u64, u64))>,
+}
+impl SuspensionClock {
+    pub fn observe(
+        &mut self,
+        utc: u64,
+        monotonic_ms: u64,
+        ticks: u64,
+        epoch: (u64, u64),
+        running: bool,
+    ) -> Option<ResumeClock> {
+        if !running {
+            self.last = None;
+            return None;
+        }
+        let old = self.last.replace((utc, monotonic_ms, ticks, epoch));
+        let Some((wall, mono, before, previous_epoch)) = old else {
+            return None;
+        };
+        if epoch != previous_epoch || ticks < before {
+            return None;
+        }
+        let emulated =
+            ((u128::from(ticks - before) * 1000) / u128::from(crate::core::mcu::MASTER_HZ)) as u64;
+        let gap = monotonic_ms.saturating_sub(mono);
+        if gap.saturating_sub(emulated) < 5000 {
+            return None;
+        }
+        Some(match ResumeClock::elapsed(Some(wall), utc) {
+            ResumeClock::Adjusted(ms) => ResumeClock::Adjusted(ms.saturating_sub(emulated)),
+            other => other,
+        })
+    }
+}
+#[cfg(test)]
+mod shared_clock_tests {
+    use super::*;
+    #[test]
+    fn common_container_is_versioned_integrity_checked_and_keeps_native_bytes_exact() {
+        let native = b"synthetic opaque backend state".to_vec();
+        let file = encode_file(native.clone(), 12345).unwrap();
+        let record = decode_file(&file).unwrap();
+        assert_eq!(record.native, native);
+        assert_eq!(record.timestamp, Some(12345));
+        assert_eq!(decode_file(&native).unwrap().timestamp, None);
+        for (at, value, error) in [(8, 2, "version"), (20, 0, "length")] {
+            let mut bad = file.clone();
+            bad[at] = value;
+            let end = bad.len() - 32;
+            let hash = crate::core::state::sha256(&bad[..end]);
+            bad[end..].copy_from_slice(&hash);
+            assert!(decode_file(&bad).err().unwrap().contains(error));
+        }
+        for at in [8, 12, 20, 24, file.len() - 1] {
+            let mut bad = file.clone();
+            bad[at] ^= 1;
+            assert!(decode_file(&bad).is_err());
+        }
+    }
+    #[test]
+    fn suspension_is_once_only_subtracts_executed_time_and_ignores_explicit_pause() {
+        let mut s = SuspensionClock::default();
+        let hz = crate::core::mcu::MASTER_HZ;
+        assert_eq!(s.observe(1000, 0, 0, (1, 0), true), None);
+        assert_eq!(
+            s.observe(11000, 10000, hz, (1, 0), true),
+            Some(ResumeClock::Adjusted(9000))
+        );
+        assert_eq!(s.observe(11000, 10000, hz, (1, 0), true), None);
+        assert_eq!(s.observe(12000, 11000, 2 * hz, (1, 0), false), None);
+        assert_eq!(s.observe(99000, 98000, 2 * hz, (1, 0), true), None);
+        assert_eq!(s.observe(199000, 198000, 0, (2, 0), true), None);
+        assert_eq!(
+            s.observe(100, 298000, 0, (2, 0), true),
+            Some(ResumeClock::Future)
+        );
     }
 }

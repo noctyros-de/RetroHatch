@@ -493,8 +493,8 @@ impl RetroHatchApp {
                 });
                 ui.add_enabled_ui(s.clock_sync_available, |ui| {
                     ui.checkbox(&mut self.settings.sync_clock_on_resume, "Sync Clock on Resume")
-                        .on_hover_text("Verified On Magic EN v058: advance the clock by elapsed real time when reopening an autosave, preserving your clock offset. No missed gameplay is simulated. Manual slots/imports stay exact; legacy saves without a timestamp stay frozen. Intervals over one year or invalid timestamps are skipped. Firmware may naturally react to its updated calendar.")
-                        .on_disabled_hover_text("Clock sync is currently verified only for On Magic EN v058. This firmware keeps its previous resume behavior.");
+                        .on_hover_text("Verified On/Meets clock adapters: advance the clock by elapsed real time when reopening an autosave, preserving your clock offset. No missed gameplay is simulated. Manual slots/imports stay exact; legacy saves without a timestamp stay frozen. Intervals over one year or invalid timestamps are skipped. Firmware may naturally react to its updated calendar.")
+                        .on_disabled_hover_text("No verified clock-only adapter is available for this firmware. Its resume behavior is unchanged.");
                 });
                 ui.menu_button("Autosave Interval", |ui| {
                     for n in AUTOSAVES {

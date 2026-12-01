@@ -709,6 +709,19 @@ fn automatic_clock_resume_preserves_execution_offset_legacy_saves_and_exact_manu
     let capture = seed.capture_save_at(Some(saved_at)).unwrap();
     let bytes = capture().unwrap();
     let now = saved_at + 17 * 3_600_000;
+    // Migrate explicit v0.11 timestamp chunks without guessing file modification times.
+    let mut snap = ArmSnapshot::capture_delta(&on(&mut seed).machine);
+    snap.set_resume_timestamp_ms(saved_at);
+    let native = seed.save_state().unwrap();
+    let mut old = native[..81].to_vec();
+    old.extend(snap.to_bytes());
+    let payload_len = (old.len() - 49) as u32;
+    old[45..49].copy_from_slice(&payload_len.to_le_bytes());
+    old.extend(sha256(&old));
+    let (mut migrated, result) = seed.restored_for_resume(&old, true, now).unwrap();
+    assert_eq!(result, ResumeClock::Adjusted(17 * 3_600_000));
+    assert_eq!(on(&mut migrated).machine.sys.rtc_irq.tod(0.0), 14 * 3600);
+
     let mut exact = seed.restored(&bytes).unwrap();
     let before = on(&mut exact).machine.cpu.state();
     let mut expected_ticks = on(&mut exact).machine.sys.rtc.ticks(0.0);
@@ -752,4 +765,45 @@ fn automatic_clock_resume_preserves_execution_offset_legacy_saves_and_exact_manu
         seed.restored_for_resume(&bytes, true, now).unwrap().1,
         ResumeClock::Unsupported
     );
+}
+
+#[test]
+fn shared_time_container_preserves_all_backend_native_states_and_unavailable_adapters() {
+    let mut ps = vec![255; 0x800000];
+    ps[0x400000..0x400004].copy_from_slice(&0x02001000u32.to_le_bytes());
+    let mut tama = vec![0xea; 655360];
+    tama[0x3ffc..0x3ffe].copy_from_slice(&0xc000u16.to_le_bytes());
+    let cases = [
+        (DeviceProfile::P1, vec![0; DeviceProfile::P1.rom_bytes()]),
+        (DeviceProfile::Ps, ps),
+        (DeviceProfile::ConnectionV3Eu, v3_image()),
+        (DeviceProfile::TamaGo, tama),
+        (DeviceProfile::On, image()),
+    ];
+    for (profile, rom) in cases {
+        let mut d = Emulator::from_bytes(&rom, profile).unwrap();
+        let native = d.save_state().unwrap();
+        let file = d.capture_save_at(Some(123456)).unwrap()().unwrap();
+        let record = crate::host::resume_clock::decode_file(&file).unwrap();
+        assert_eq!(record.timestamp, Some(123456));
+        let restored = d.restored(&file).unwrap();
+        assert_eq!(restored.rom_hash(), d.rom_hash());
+        assert_eq!(restored.time(), d.time());
+        if !profile.is_tg18() {
+            assert_eq!(record.native, native);
+            assert_eq!(restored.save_state().unwrap(), native);
+        }
+        assert!(matches!(
+            d.clock_capability(),
+            crate::host::clock_adapters::Capability::Unavailable(_)
+        ));
+        assert!(d.advance_clock_only(3600000).is_err());
+        assert_eq!(d.time(), restored.time());
+        assert_eq!(
+            d.restored_for_resume(&file, true, 999999).unwrap().1,
+            crate::host::resume_clock::ResumeClock::Unsupported
+        );
+        let legacy = d.restored(&native).unwrap();
+        assert_eq!(legacy.time(), d.time());
+    }
 }

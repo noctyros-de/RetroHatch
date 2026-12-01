@@ -95,11 +95,15 @@ fn main() -> Result<(), Error> {
     fs::create_dir(&out)?;
     let image = fs::read(&a[1])?;
     let identity = sha256(&image);
-    let state = if a[2] == "-" {
+    let state_file = if a[2] == "-" {
         None
     } else {
         Some(fs::read(&a[2])?)
     };
+    let state = state_file
+        .as_ref()
+        .map(|bytes| retrohatch::host::resume_clock::decode_file(bytes).map(|r| r.native.to_vec()))
+        .transpose()?;
     let events: Vec<(f64, u8)> = a
         .get(6)
         .map(|s| {
@@ -309,6 +313,11 @@ fn main() -> Result<(), Error> {
             report
                 .push_str("documented_calendar_stop=true; CPU and cyclic IRQ continue normally\n");
         }
+        if a.iter().any(|v| v == "--disable-rtc-interrupt") {
+            // RTCIEN is the reference's documented cyclic-IRQ enable bit.
+            m.memory.peripherals.as_mut().unwrap().io[0x1904] &= !1;
+            report.push_str("RTC_cyclic_interrupt_disabled=true\n");
+        }
         let start = m.seconds();
         let mut event = 0;
         for step in 0..=seconds * 100 {
@@ -340,7 +349,7 @@ fn main() -> Result<(), Error> {
         return Err("Only tg18 and ps are accepted".into());
     }
     assert_eq!(identity, sha256(&fs::read(&a[1])?));
-    if let Some(original) = state.as_ref() {
+    if let Some(original) = state_file.as_ref() {
         assert_eq!(
             sha256(original),
             sha256(&fs::read(&a[2])?),
