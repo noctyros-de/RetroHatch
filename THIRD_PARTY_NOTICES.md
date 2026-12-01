@@ -105,3 +105,14 @@ source and build materials under the applicable GPL obligations; RetroHatch's
 release workflow supplies a matching source archive with vendored dependencies.
 See [the release guide](developer/RELEASE.md). Neither GPL nor CC0 licenses
 third-party trademarks or user-provided firmware.
+
+## Browser adapter and Rust/WASM dependencies
+
+The Phase 1 browser frontend and IndexedDB/Web Audio adapters are original
+RetroHatch GPL-3.0-only contributions. They reuse the existing attributed P1
+emulation and LCD data; no new firmware artwork is supplied. Eframe/egui and
+wasm-bindgen retain their published MIT/Apache-2.0 notices. The separate locked
+browser graph and complete available notices are in
+[WASM_CARGO_INVENTORY.md](LICENSES/WASM_CARGO_INVENTORY.md) and
+[WASM_CARGO_NOTICES.txt](LICENSES/WASM_CARGO_NOTICES.txt). The pinned wasm-bindgen
+CLI is a build tool, not embedded third-party emulator code.

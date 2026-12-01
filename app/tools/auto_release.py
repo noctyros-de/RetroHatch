@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from package_release import ROOT, release_names
+from package_release import ROOT, release_names, web_release_name
 from workspace_paths import release_dir
 
 
@@ -124,7 +124,8 @@ def checksum(path):
 
 def verify_artifacts(folder, version, sha):
     windows, source = release_names(version)
-    names = [windows, source, 'SHA256SUMS.txt']
+    web=web_release_name(version)
+    names = [windows, source, web, 'SHA256SUMS.txt']
     rows = (folder/'SHA256SUMS.txt').read_text(encoding='utf-8').splitlines()
     expected = {}
     for row in rows:
@@ -132,7 +133,7 @@ def verify_artifacts(folder, version, sha):
         if not re.fullmatch('[0-9a-f]{64}', digest) or name in expected:
             raise ValueError('Invalid/duplicate artifact checksum')
         expected[name] = digest
-    if set(expected) != {windows, source}:
+    if set(expected) != {windows, source, web}:
         raise ValueError('Missing or unexpected distribution archive')
     for name, digest in expected.items():
         if checksum(folder/name) != digest:
@@ -156,6 +157,18 @@ def verify_artifacts(folder, version, sha):
                     raise ValueError('Firmware or user data found in Windows package')
             elif not {'app/Cargo.toml', 'app/Cargo.lock', 'app/build.rs', '.cargo/config.toml'}.issubset(entries) or not any(p.startswith('vendor/') for p in entries):
                 raise ValueError('Corresponding offline source is incomplete')
+    with zipfile.ZipFile(folder/web) as archive:
+        entries=set(archive.namelist());info=json.loads(archive.read("BUILD_INFO.json"))
+        required_web={"index.html","pkg/retrohatch.js","pkg/retrohatch_bg.wasm","LICENSE","SOURCE.md","THIRD_PARTY_NOTICES.md","LICENSES/WASM_CARGO_PACKAGES.json","LICENSES/WASM_CARGO_NOTICES.txt"}
+        hashes=info.get("web_assets_sha256",{})
+        if archive.testzip() or not required_web<=entries or entries!=set(hashes)|{"BUILD_INFO.json"}:
+            raise ValueError("Incomplete or unexpected Web distribution files")
+        if info["revision"]!=sha or info["version"]!=version or info["local_draft"]:
+            raise ValueError("Web archive does not match the verified release commit")
+        for name,digest in hashes.items():
+            path=Path(name)
+            if path.is_absolute() or ".." in path.parts or path.suffix.lower() in {".rom",".bin",".rhstate",".rhl",".sav"} or hashlib.sha256(archive.read(name)).hexdigest()!=digest:
+                raise ValueError("Web asset identity or privacy validation failed")
     return names
 
 

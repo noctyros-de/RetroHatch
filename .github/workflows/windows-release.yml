@@ -59,7 +59,7 @@ jobs:
 
       - name: Install the audited Rust toolchain
         run: |
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --target x86_64-pc-windows-msvc
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --target x86_64-pc-windows-msvc wasm32-unknown-unknown
           if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed' }
           rustup default 1.99.1
           if ($LASTEXITCODE -ne 0) { throw 'Rust selection failed' }
@@ -68,6 +68,8 @@ jobs:
         working-directory: app
         run: |
           & ./tools/build_release.ps1 -ConfigureOnly
+          cargo fetch --locked --target wasm32-unknown-unknown
+          if ($LASTEXITCODE -ne 0) { throw 'Browser dependency fetch failed' }
           cargo fmt --check
           if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed' }
           cargo check --locked
@@ -87,6 +89,15 @@ jobs:
           python -B tools/test_auto_release.py
           if ($LASTEXITCODE -ne 0) { throw 'Automatic release tests failed' }
 
+      - name: Build and audit the static browser application
+        run: |
+          python -B app/tools/audit_licenses.py --target wasm32-unknown-unknown --check
+          if ($LASTEXITCODE -ne 0) { throw 'Browser license evidence is stale' }
+          python -B app/tools/test_web_build.py
+          if ($LASTEXITCODE -ne 0) { throw 'Browser packaging regressions failed' }
+          python -B app/tools/build_web.py --install-tool --output app/target/web
+          if ($LASTEXITCODE -ne 0) { throw 'Browser release build failed' }
+
       - name: Package Windows and matching source archives
         run: |
           python -B app/tools/package_release.py --tag $env:RELEASE_TAG --output dist
@@ -103,6 +114,9 @@ jobs:
             & ./tools/build_release.ps1 -ConfigureOnly
             cargo build --release --locked --offline
             if ($LASTEXITCODE -ne 0) { throw 'Independent source build failed' }
+            Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+            cargo build --release --locked --offline --lib --target wasm32-unknown-unknown
+            if ($LASTEXITCODE -ne 0) { throw 'Independent browser source build failed' }
           } finally { Pop-Location }
 
       - name: Tag and publish verified files with automatic release notes

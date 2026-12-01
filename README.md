@@ -53,6 +53,18 @@ included; import firmware that you have the appropriate rights to use after
 starting the application. Settings, imported ROMs and saves are stored in your
 Windows user-data directory, outside the extracted application folder.
 
+## Browser prototype
+
+The **`RetroHatch-v<version>-Web.zip`** release contains a static P1/P2 emulator
+built from the same Rust CPU/MCU and save format as Windows. Deploy it below
+`/retrohatch/` on an HTTPS static host; see [browser build and deployment](developer/WEB.md).
+Import your own ROM locally, use the large A/B/C touch buttons, and keep progress
+in this browser's IndexedDB. Save export/import is supported. There is no ROM
+upload, account, service worker or server-side emulator. Hidden/offline P1/P2
+execution pauses; clock catch-up is unavailable for these models. Other devices
+remain Windows-only in this first browser milestone. Physical iOS/Android
+validation is pending; browser storage can be cleared or evicted, so export backups.
+
 ## Supported devices
 
 | Device | Implementation and validation scope |

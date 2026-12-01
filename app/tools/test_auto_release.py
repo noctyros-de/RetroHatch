@@ -107,6 +107,7 @@ class ReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);version='0.2.1';sha='verified';exe=b'synthetic executable'
             windows,source=release.release_names(version)
+            web=release.web_release_name(version)
             required={'LICENSE','COPYRIGHT.md','THIRD_PARTY_LICENSES.md', 'THIRD_PARTY_NOTICES.md', 'LICENSES/Paramix-Studio-GPL-3.0.txt', 'LICENSES/Paramix-Studio-T7Emu-NOTICE.txt','SOURCE.md','LICENSES/CARGO_PACKAGES.json',
                       'LICENSES/CARGO_NOTICES.txt','app/LICENSES/BrickEmuPy-CC0-1.0.txt',
                       'app/LICENSES/TamaEmu-GPL-3.0.txt','app/third_party/tg18-core/LICENSE'}
@@ -119,9 +120,16 @@ class ReleaseTests(unittest.TestCase):
                     else:
                         for file in ('app/Cargo.toml','app/Cargo.lock','app/build.rs','.cargo/config.toml','vendor/test/LICENSE'):
                             archive.writestr(file,'synthetic source')
-            sums=''.join(release.checksum(root/name)+'  '+name+'\n' for name in (windows,source))
+            assets={"index.html":b"synthetic HTML","pkg/retrohatch.js":b"synthetic JS","pkg/retrohatch_bg.wasm":b"\0asm\x01\0\0\0",
+                    "LICENSE":b"GPL","SOURCE.md":b"matching source","THIRD_PARTY_NOTICES.md":b"credits",
+                    "LICENSES/WASM_CARGO_PACKAGES.json":b"{}","LICENSES/WASM_CARGO_NOTICES.txt":b"notices"}
+            webinfo={"revision":sha,"version":version,"local_draft":False,"web_assets_sha256":{n:hashlib.sha256(v).hexdigest() for n,v in assets.items()}}
+            with zipfile.ZipFile(root/web,'w') as archive:
+                for name,data in assets.items():archive.writestr(name,data)
+                archive.writestr("BUILD_INFO.json",json.dumps(webinfo))
+            sums=''.join(release.checksum(root/name)+'  '+name+'\n' for name in (windows,source,web))
             (root/'SHA256SUMS.txt').write_text(sums,encoding='utf-8')
-            self.assertEqual(len(release.verify_artifacts(root,version,sha)),3)
+            self.assertEqual(len(release.verify_artifacts(root,version,sha)),4)
             with self.assertRaisesRegex(ValueError,'verified release commit'):
                 release.verify_artifacts(root,version,'wrong')
             with (root/windows).open('ab') as file:file.write(b'tamper')

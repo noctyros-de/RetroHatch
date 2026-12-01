@@ -1504,11 +1504,15 @@ dependencies = [
 
 [[package]]
 name = "retrohatch"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "eframe",
  "flate2",
+ "js-sys",
  "tg18-core",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "windows-sys 0.61.2",
 ]
 

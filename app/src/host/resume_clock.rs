@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // SPDX-FileCopyrightText: 2026 Noctyros
 //! Optional elapsed-UTC RTC adjustment, never CPU/gameplay catch-up.
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_ELAPSED_MS: u64 = 366 * 86_400_000;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn unix_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -60,6 +62,7 @@ pub fn decode_file(data: &[u8]) -> Result<SaveRecord<'_>, String> {
 }
 
 /// Legacy On Magic fallback when the external-RTC reader has no software day ABI.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn verified_tg18(code_hash: u64) -> bool {
     // Additional TG18 firmware must pass the strict decoded clock-driver ABI.
     code_hash == 0x8313_24F3_B2FA_6768 // On Magic EN v058
@@ -113,6 +116,7 @@ impl ResumeClock {
 
 /// Follows TG18's elapsed-RTC restore, also adjusting the already-running SoC TOD.
 /// No emulated time, CPU, alarm, RAM, tick phase or gameplay state is advanced.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn advance_tg18(machine: &mut tg18::Machine, elapsed_ms: u64) -> Result<(), String> {
     if elapsed_ms > MAX_ELAPSED_MS {
         return Err("Clock interval exceeds one year".into());
@@ -151,7 +155,7 @@ pub fn advance_tg18(machine: &mut tg18::Machine, elapsed_ms: u64) -> Result<(), 
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     fn semantic_chunks(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {

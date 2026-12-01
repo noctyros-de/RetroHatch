@@ -199,6 +199,7 @@ pub fn for_profile(choices: &[Assignment], profile: DeviceProfile) -> Assignment
 }
 
 /// Narrow TG18 editions once per import; exact hashes take precedence over code metadata.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn tg18_candidates(bytes: &[u8], hash: &str) -> Option<Vec<DeviceProfile>> {
     if !tg18::is_image(bytes) {
         return None;

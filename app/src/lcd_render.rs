@@ -4,6 +4,12 @@
 //! DPI-aware area sampling of exact Qt SVG coverage; square matrix pixels stay geometric.
 use crate::lcd_masks::{Icon, Masks};
 use retrohatch::core::profile::DeviceProfile;
+#[cfg(target_arch = "wasm32")]
+pub fn masks(p: DeviceProfile) -> &'static Masks {
+    assert!(matches!(p, DeviceProfile::P1 | DeviceProfile::P2));
+    &crate::lcd_masks::P1
+}
+#[cfg(not(target_arch = "wasm32"))]
 pub fn masks(p: DeviceProfile) -> &'static Masks {
     match p {
         DeviceProfile::P1 | DeviceProfile::P2 => &crate::lcd_masks::P1,
@@ -196,6 +202,7 @@ pub fn paint(
 }
 
 /// Segment LCDs are vector layouts, not 32x16 framebuffers. Export at the reference bounds.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn native_lcd(
     profile: DeviceProfile,
     display: &retrohatch::core::device::DisplaySnapshot,

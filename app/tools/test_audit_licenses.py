@@ -27,6 +27,17 @@ class InventoryTests(unittest.TestCase):
         with patch.object(Path, "read_bytes", read):
             return audit.generate()
 
+    def test_browser_graph_has_separate_complete_notices(self):
+        outputs,count=audit.generate("wasm32-unknown-unknown")
+        inventory=json.loads(outputs[audit.ROOT/"LICENSES/WASM_CARGO_PACKAGES.json"])
+        self.assertEqual(inventory["target"],"wasm32-unknown-unknown")
+        self.assertGreater(count,0)
+        names={p["name"] for p in inventory["packages"]}
+        self.assertIn("wasm-bindgen",names)
+        self.assertNotIn("tg18-core",names)
+        self.assertNotIn("windows-sys",names)
+        self.assertIn("MIT",outputs[audit.ROOT/"LICENSES/WASM_CARGO_NOTICES.txt"])
+
     def test_windows_crlf_checkout_preserves_every_notice_and_hash(self):
         outputs, count = self.generate_with_license_bytes(
             lambda data: data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))

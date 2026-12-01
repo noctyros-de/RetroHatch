@@ -24,9 +24,9 @@ ROOT_FILES = {".vscode/settings.json", ".vscode/tasks.json", ".vscode/extensions
               "THIRD_PARTY_LICENSES.md", "THIRD_PARTY_NOTICES.md", "CONTRIBUTING.md", "SECURITY.md", "docs/assets/retrohatchlogo.png"}
 APP_FILES = {"app/build.rs", "app/.gitignore", "app/Cargo.toml", "app/Cargo.lock", "app/THIRD_PARTY_NOTICES.md"}
 PREFIXES = (".github/", "developer/", "LICENSES/", "app/src/", "app/assets/lcd/",
-            "app/examples/", "app/tests/", "app/tools/", "app/LICENSES/", "app/third_party/")
+            "app/web/", "app/examples/", "app/tests/", "app/tools/", "app/LICENSES/", "app/third_party/")
 SUFFIXES = {".rs", ".toml", ".lock", ".md", ".txt", ".py", ".ps1", ".json",
-            ".html", ".alpha", ".yml", ".yaml", ".c"}
+            ".html", ".js", ".css", ".alpha", ".yml", ".yaml", ".c"}
 V3_ASSETS = {"app/assets/connection-v3/"+name for name in (
     "README.md", "icons.alpha", "health.svg", "food.svg", "clean.svg", "games.svg",
     "connection.svg", "discipline.svg", "medicine.svg", "lights.svg", "friends.svg", "attention.svg")}
@@ -56,6 +56,33 @@ def release_names(version):
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
         raise ValueError("Invalid Cargo semantic version")
     return f"RetroHatch-v{version}-Windows.zip", f"RetroHatch-v{version}-source.zip"
+
+
+def web_release_name(version):
+    release_names(version)  # Apply the same strict semantic-version validation.
+    return f"RetroHatch-v{version}-Web.zip"
+
+
+def web_files(folder):
+    files={p.relative_to(folder).as_posix():p for p in folder.rglob("*") if p.is_file()}
+    required={"index.html","pkg/retrohatch.js","pkg/retrohatch_bg.wasm","LICENSE",
+              "COPYRIGHT.md","THIRD_PARTY_NOTICES.md","THIRD_PARTY_LICENSES.md",
+              "SOURCE.md","DEPLOYMENT.md","LICENSES/WASM_CARGO_PACKAGES.json",
+              "LICENSES/WASM_CARGO_NOTICES.txt","app/LICENSES/BrickEmuPy-CC0-1.0.txt"}
+    if not required<=files.keys():raise ValueError("Incomplete static Web distribution")
+    for name in files:
+        p=PurePosixPath(name)
+        allowed=name in required or name.startswith(("LICENSES/","app/LICENSES/")) or (name.startswith("pkg/") and p.suffix in {".js",".wasm"})
+        if not allowed or p.is_absolute() or ".." in p.parts or ":" in name or "\\" in name:
+            raise ValueError("Unexpected Web distribution file: "+name)
+    if not files["pkg/retrohatch_bg.wasm"].read_bytes().startswith(b"\0asm\x01\0\0\0"):
+        raise ValueError("Invalid WebAssembly module")
+    if files["index.html"].read_bytes().replace(b"\r\n",b"\n")!=(ROOT/"app/web/index.html").read_bytes().replace(b"\r\n",b"\n"):
+        raise ValueError("Web index does not match the candidate source")
+    snippets=[p for n,p in files.items() if n.endswith("/web/platform.js")]
+    if len(snippets)!=1 or snippets[0].read_bytes().replace(b"\r\n",b"\n")!=(ROOT/"app/web/platform.js").read_bytes().replace(b"\r\n",b"\n"):
+        raise ValueError("Web platform adapter does not match the candidate source")
+    return files
 
 
 def pe_imports(data):
@@ -135,6 +162,8 @@ def package(args):
     metadata = tomllib.loads((ROOT/"app/Cargo.toml").read_text(encoding="utf-8"))
     version = metadata["package"]["version"]
     binary_name, source_name = release_names(version)
+    web_name=web_release_name(version)
+    web=web_files(args.web or target_dir()/"web")
     if args.tag != "v"+version:
         raise ValueError("Tag must match the Cargo.toml package version")
     dirty = bool(run("git", "status", "--porcelain"))
@@ -161,7 +190,7 @@ def package(args):
         raise ValueError(f"Missing required publication files: {sorted(required-set(files))}")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    if any((output/name).exists() for name in (binary_name, source_name, "SHA256SUMS.txt", "RELEASE_NOTES.md")):
+    if any((output/name).exists() for name in (binary_name, source_name, web_name, "SHA256SUMS.txt", "RELEASE_NOTES.md")):
         raise ValueError("Output already contains release artifacts; select a new output directory")
     with tempfile.TemporaryDirectory(prefix="retrohatch-package-") as temporary:
         stage = Path(temporary)
@@ -192,6 +221,7 @@ def package(args):
                 "command": "cargo build --release --locked", "flags_script": "app/tools/build_release.ps1",
                 "dll_imports": imports, "source_sha256": source_hashes,
                 "executable_sha256": hashlib.sha256(executable.read_bytes()).hexdigest()}
+        info["web_assets_sha256"]={name:hashlib.sha256(path.read_bytes()).hexdigest() for name,path in sorted(web.items())}
         manifest = json.dumps(info, indent=2)+"\n"
         source_info = f"""# Matching source and build information
 
@@ -227,27 +257,34 @@ ROMs, firmware, personal libraries, settings and saves are not included.
                 shutil.copyfile(source/name, destination)
         write_zip(output/binary_name, binary)
         write_zip(output/source_name, source)
+        web_stage=stage/"web";web_stage.mkdir()
+        for name,path in web.items():
+            destination=web_stage/name;destination.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(path,destination)
+        (web_stage/"BUILD_INFO.json").write_text(manifest,encoding="utf-8")
+        write_zip(output/web_name,web_stage)
     hashes = "".join(f"{hashlib.sha256((output/name).read_bytes()).hexdigest()}  {name}\n"
-                     for name in (binary_name, source_name))
+                     for name in (binary_name, source_name, web_name))
     (output/"SHA256SUMS.txt").write_text(hashes, encoding="utf-8")
     (output/"RELEASE_NOTES.md").write_text(
         f"# RetroHatch {args.tag}\n\n"
         f"Windows: download **{binary_name}**, extract it, and run **RetroHatch.exe**. "
         "No Rust or Visual Studio installation is required. 64-bit Windows 10/11 "
         "and an OpenGL 3.3-capable graphics driver are required.\n\n"
+        f"Browser deployment: **{web_name}** (P1/P2 prototype); extract below `/retrohatch/` on an HTTPS static host. No firmware or server runtime is included.\n\n"
         f"Matching source and vendored dependencies: **{source_name}**. "
         f"Source revision: `{revision}`. Verify downloads against **SHA256SUMS.txt**.\n\n"
         "No copyrighted ROMs or firmware are included. Import your own appropriately "
         "licensed firmware. RetroHatch is an unofficial fan project, unaffiliated "
         "with Bandai. See the included GPL and third-party notices.\n", encoding="utf-8")
     print(f"Verified Windows imports: {', '.join(imports)}")
-    print(f"Created {binary_name}, {source_name} and SHA256SUMS.txt; no upload performed.")
+    print(f"Created {binary_name}, {web_name}, {source_name} and SHA256SUMS.txt; no upload performed.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--output", type=Path, default=release_dir())
+    parser.add_argument("--web",type=Path,help="Verified static web build directory")
     parser.add_argument("--allow-dirty", action="store_true")
     parser.add_argument("--offline", action="store_true")
     package(parser.parse_args())
