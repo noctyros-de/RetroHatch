@@ -29,3 +29,7 @@ pub mod figures;
 pub mod resume_clock;
 
 pub mod clock_adapters;
+
+pub mod s1c33_clock;
+
+pub mod s1c33_clock_layout;

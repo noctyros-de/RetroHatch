@@ -29,10 +29,6 @@ unavailable!(
     "E0C6200 firmware owns the clock in shared RAM/timer interrupts; no verified clock-only API"
 );
 unavailable!(
-    crate::core::s1c33::machine::Machine,
-    "S1C33 calendar is distinct from the visible software clock; no verified clock-only setter"
-);
-unavailable!(
     crate::core::splb32::Machine,
     "SPLB32 exposes shared timebase interrupts, not a separate verified calendar"
 );

@@ -71,7 +71,7 @@ restart, disabled synchronization and exact manual loads have dedicated tests.
 | On Magic EN v058 | TG18 | Verified; existing external RTC and firmware refresh path |
 | Meets Fairy v030, Magical v031, Fantasy v047, Pastel v055, Sanrio v056, Sweets v062 | TG18 | Verified; RTC, time of day and decoded software day counter |
 | Other On editions / unknown TG18 firmware | TG18 | Unverified; disabled |
-| P's, original iD, Lovely Melody, all iD L editions, Plus Color/Hexagontchi, 4U+ JP/English | S1C33 | Disabled: hardware calendar alone does not correct visible software time |
+| P's, original iD, Lovely Melody, all iD L editions, Plus Color/Hexagontchi, 4U+ JP/English | S1C33 | Verified for the tested catalogued images; see [S1C33 clock evidence](S1C33_CLOCK_RESUME.md) |
 | P1, P2, Angel, Genjintch, Morino, Umino, Yasashii | E0C6200 | Disabled: software calendar uses shared RAM/timer interrupts |
 | Connection V3 EU | SPLB32 | Disabled: shared periodic timebase, no verified standalone calendar |
 | Tama-Go (experimental) | Generalplus | Disabled: firmware software calendar, no verified clock-only API |
@@ -113,17 +113,23 @@ anchor, but the skipped offline interval is not silently retried.
 The pending refresh already survives native snapshots. An expired hardware alarm
 may cause ordinary wake; no offline sequence of alarms is replayed.
 
-### S1C33: P's limitation
+### S1C33: clock and calendar adapter (0.13.0)
 
-A genuine P's calendar-only 17-hour adjustment left the displayed software clock
-at its previous time, including after normal minute progression and sleep/wake.
-Holding the documented RTC stop bit froze hardware calendar registers while
-visible seconds continued. A further isolated test disabled RTCIEN bit 0: the
-hardware calendar continued and the shared interrupt stream still fired. These
-observations do not establish a safe software-clock setter. Replaying periodic
-interrupts would also advance gameplay. No guessed RAM offsets or firmware
-patches were introduced. Shared CPU hardware does not prove other S1C33 models
-have a compatible software-clock mechanism.
+The initial calendar-only experiments were insufficient: the first LCD frames
+can show a cached time, and the firmware does not use RTC month/day/year as its
+visible calendar. A shared, structurally verified 77-instruction RTC reader
+updates binary time caches and a separate month/day calendar once when the
+weekday changes. Bulk RTC-only jumps therefore lose whole days. The source
+observations and original diagnostics are retained; they are not evidence that
+P's can never synchronize.
+
+The new adapter recognizes the reader and its month-limit helper, including every
+load/store, return branch, month jump-table entry and RAM address. It derives six
+clock byte addresses from the actual code and advances the software calendar
+independently of the hardware calendar, preserving both origins. It checks the
+existing firmware catalog, rejects ambiguous signatures and unsafe in-flight
+reader/helper/interrupt contexts, and never executes missed CPU cycles or shared
+IRQs. See the [per-model findings and validation](S1C33_CLOCK_RESUME.md).
 
 ## Validation and tools
 

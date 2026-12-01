@@ -539,13 +539,23 @@ impl Emulator {
             Backend::On(on) if on.clock_resume_supported => Capability::Available,
             Backend::On(_) => Capability::Unavailable("No verified firmware clock driver"),
             Backend::Classic(d) => d.clock_capability(),
-            Backend::Ps(d) => d.clock_capability(),
+            Backend::Ps(d)
+                if super::fingerprints::CATALOG
+                    .iter()
+                    .any(|f| f.profile == self.profile && f.sha256 == hex(&self.hash)) =>
+            {
+                d.clock_capability()
+            }
+            Backend::Ps(_) => Capability::Unavailable("Unverified S1C33 firmware revision"),
             Backend::ConnectionV3(d) => d.machine.clock_capability(),
             Backend::TamaGo(d) => d.clock_capability(),
         }
     }
     pub fn advance_clock_only(&mut self, ms: u64) -> Result<(), String> {
-        use super::clock_adapters::ClockAdapter;
+        use super::clock_adapters::{Capability, ClockAdapter};
+        if let Capability::Unavailable(reason) = self.clock_capability() {
+            return Err(reason.into());
+        }
         match &mut self.backend {
             Backend::On(on) if on.clock_resume_supported => super::clock_adapters::Tg18Clock {
                 machine: &mut on.machine,

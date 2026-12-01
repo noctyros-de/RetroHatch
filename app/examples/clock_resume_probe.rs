@@ -280,12 +280,21 @@ fn main() -> Result<(), Error> {
             println!("clock_cache_after={fields:?} at={cache:08x}");
         }
         fs::write(out.join("sram.bin"), &m.sys.sram)?;
-    } else if a[0] == "ps" {
+    } else if a[0] == "ps" || a[0] == "s1c33" {
+        let hardware = a
+            .windows(2)
+            .find(|v| v[0] == "--hardware")
+            .map(|v| v[1].as_str())
+            .unwrap_or("ps");
+        let profile = HardwareProfile::find(hardware).ok_or("Unknown S1C33 hardware profile")?;
         let mut m = if let Some(bytes) = state.as_ref() {
             Ps::restored(bytes, identity)?
         } else {
-            Ps::new(&image, HardwareProfile::find("ps").unwrap())?
+            Ps::new(&image, profile)?
         };
+        if m.memory.profile != profile {
+            return Err("Checkpoint hardware mismatch".into());
+        }
         let before = m.clone();
         let p = m.memory.peripherals.as_mut().unwrap();
         if delta > 0 && (p.io[0x1908] & 2 != 0 || p.io[0x190c] & 1 != 0) {
@@ -304,8 +313,9 @@ fn main() -> Result<(), Error> {
         assert_eq!(m.cpu.cycles, before.cpu.cycles);
         assert_eq!(m.memory.a0ram, before.memory.a0ram);
         report.push_str(&format!(
-            "calendar_before={rtc_before} calendar_after={}\n",
-            calendar(&p.io)
+            "calendar_before={rtc_before} calendar_after={} emulated_seconds_before={}\n",
+            calendar(&p.io),
+            before.seconds()
         ));
         if a.iter().any(|v| v == "--hold-calendar") {
             // Documented RTC stop bit: isolate calendar from the still-running cyclic IRQ.
@@ -320,19 +330,71 @@ fn main() -> Result<(), Error> {
         }
         let start = m.seconds();
         let mut event = 0;
+        let mut follow = 0;
+        let mut traced = false;
         for step in 0..=seconds * 100 {
             let elapsed = step as f64 / 100.0;
             while event < events.len() && events[event].0 <= elapsed {
                 m.buttons(events[event].1);
                 event += 1;
             }
-            m.advance_to(start + elapsed)?;
+            if a.iter().any(|v| v == "--trace-calendar") {
+                while m.seconds() < start + elapsed {
+                    let pc = m.cpu.pc;
+                    let previous = m.memory.last_io_read;
+                    let ram = if follow > 0 {
+                        Some(m.memory.a0ram.clone())
+                    } else {
+                        None
+                    };
+                    if follow > 0 {
+                        report.push_str(&format!(
+                            "INS pc={pc:08x} sp={:08x} r={:08x?}\n",
+                            m.cpu.sp, m.cpu.r
+                        ));
+                    }
+                    m.step()?;
+                    if let Some(ram) = ram {
+                        for (i, (a, b)) in ram.iter().zip(&m.memory.a0ram).enumerate() {
+                            if a != b {
+                                report.push_str(&format!(
+                                    "RAM pc={pc:08x} at={i:04x} old={a:02x} new={b:02x}\n"
+                                ));
+                            }
+                        }
+                        follow -= 1;
+                    }
+                    let at = m.memory.last_io_read;
+                    if a.iter().any(|v| v == "--trace-caller")
+                        && !traced
+                        && at == 0x301928
+                        && at != previous
+                    {
+                        follow = 2000;
+                        traced = true;
+                    }
+                    if (0x301900..0x30192c).contains(&at) && at != previous {
+                        report.push_str(&format!(
+                            "RTC_READ pc={pc:08x} address={at:08x} registers={:08x?}\n",
+                            m.cpu.r
+                        ));
+                    }
+                }
+            } else {
+                m.advance_to(start + elapsed)?;
+            }
             m.drain_audio();
             if step % 100 == 0 {
                 fs::write(
                     out.join(format!("lcd-{}.png", step / 100)),
                     tg18::png::encode(128, 128, &m.rgb(), 1),
                 )?;
+                if a.iter().any(|v| v == "--checkpoint-frames") {
+                    fs::write(
+                        out.join(format!("frame-{}.rhstate", step / 100)),
+                        m.save_state(identity)?,
+                    )?;
+                }
                 report.push_str(&format!(
                     "t={} calendar={} irqs={} flash_writes={} ram={}\n",
                     step / 100,
@@ -346,7 +408,7 @@ fn main() -> Result<(), Error> {
         fs::write(out.join("final.rhstate"), m.save_state(identity)?)?;
         fs::write(out.join("ram.bin"), &m.memory.a0ram)?;
     } else {
-        return Err("Only tg18 and ps are accepted".into());
+        return Err("Only tg18, ps and s1c33 are accepted".into());
     }
     assert_eq!(identity, sha256(&fs::read(&a[1])?));
     if let Some(original) = state_file.as_ref() {
@@ -357,7 +419,11 @@ fn main() -> Result<(), Error> {
         );
     }
     fs::write(out.join("report.txt"), &report)?;
-    println!("{report}");
+    if a.iter().any(|v| v == "--trace-caller") {
+        println!("Detailed calendar trace saved in the isolated report");
+    } else {
+        println!("{report}");
+    }
     Ok(())
 }
 fn short(data: &[u8]) -> String {

@@ -118,7 +118,8 @@ or verify every On/Meets variant. See [TG18 integration](developer/TG18.md).
 
 **Settings > Sync Clock on Resume** uses one shared elapsed-UTC policy and
 save timestamp across emulator backends. It is enabled by default for verified
-**On Magic EN v058** and the six supported Japanese **Meets** editions. Reopening
+**On Magic EN v058**, the six supported Japanese **Meets** editions, and verified
+S1C33 firmware for **Plus Color/Hexagontchi, iD/iD L, P's and 4U+**. Reopening
 advances the toy's existing time and calendar without running missed CPU cycles
 or simulating offline care. Long native worker suspensions discard the CPU
 backlog; compatible devices receive the same clock-only correction.
@@ -129,8 +130,9 @@ changes do not overwrite your manually configured clock. Invalid/future timestam
 and intervals over 366 days are skipped. Firmware may naturally react to its
 updated calendar during normal play.
 
-P's and other S1C33 devices, E0C6200, Connection V3 and Tama-Go have no verified
-clock-only setter and retain frozen-clock resume. Other On firmware is unverified.
+E0C6200, Connection V3 and Tama-Go retain frozen-clock resume. Other On firmware
+and unidentified S1C33 revisions are unverified. S1C33 preserves each firmware's
+yearless calendar rules, including its fixed February length.
 See [clock compatibility and validation](developer/CLOCK_RESUME.md).
 
 ### Experimental Tama-Go
